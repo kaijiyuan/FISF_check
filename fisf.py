@@ -73,7 +73,7 @@ class FISF(torch.nn.Module):
             for j, i in enumerate(low_var_index):
                 rand_index = np.random.choice(nv, 1, replace=False)
                 idx_max = rand_index[0]
-                x[idx_max, i], mask[idx_max, i] = float(torch.rand(1).numpy()[0]), True
+                x[idx_max, i], mask[idx_max, i] = torch.rand((), device=x.device), True
                 mask_de_max[idx_max, i] = True
 
         nv = x.shape[0]
@@ -141,7 +141,7 @@ class FISF(torch.nn.Module):
         nv = feature_mask.shape[0]
         if mask_type == 'structural':
             len_v_0tod_list = []
-            f_n2d = torch.zeros(nv, dtype=torch.int)
+            f_n2d = torch.zeros(nv, dtype=torch.int, device=feature_mask.device)
             if pre == None:
                 v_0 = torch.nonzero(feature_mask[:, 0]).view(-1)
             else:
@@ -160,7 +160,7 @@ class FISF(torch.nn.Module):
                 len_v_0tod_list.append(len(v_d))
                 d += 1
         elif mask_type == 'uniform':
-            f_n2d = torch.zeros(feat_dim, nv)
+            f_n2d = torch.zeros(feat_dim, nv, device=feature_mask.device)
             for i in range(feat_dim):
                 v_0 = torch.nonzero(feature_mask[:, i]).view(-1)
                 v_0_to_now = v_0
@@ -175,7 +175,7 @@ class FISF(torch.nn.Module):
                     v_0_to_now = torch.cat([v_0_to_now, v_d], dim=0)
                     d += 1
         elif mask_type == 'virtual':
-            f_n2d = torch.zeros(feat_dim, nv)
+            f_n2d = torch.zeros(feat_dim, nv, device=feature_mask.device)
             for i in virtual_idx:
                 v_0 = torch.nonzero(feature_mask[:, i]).view(-1)
                 v_0_to_now = v_0

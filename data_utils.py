@@ -4,13 +4,121 @@ SPDX-License-Identifier: Apache-2.0
 Modified by Daeho Um (daehoum1@snu.ac.kr)
 """
 import math
+import os
 import random
+from types import SimpleNamespace
 import numpy as np
 import torch
 from torch_geometric.data import Data, InMemoryDataset
 from utils import get_mask
 
 DATA_PATH = "data"
+ALL_DATASET_NAMES = {"tolokers", "reddit", "weibo", "questions", "yelp"}
+ALL_DATA_PATH = os.path.join(os.path.dirname(__file__), "all_data")
+
+
+def _get_item(mapping, names):
+    for name in names:
+        if name in mapping:
+            return mapping[name]
+    return None
+
+
+def _select_split_mask(value, num_nodes: int, split_id: int) -> torch.Tensor:
+    value = torch.as_tensor(value)
+
+    if value.dtype != torch.bool and value.numel() > 0 and value.min() >= 0 and value.max() <= 1:
+        value = value.bool()
+
+    if value.dtype == torch.bool:
+        if value.dim() == 1:
+            return value
+        if value.dim() == 2:
+            return value[:, split_id] if value.size(0) == num_nodes else value[split_id]
+
+    if value.dim() == 2:
+        value = value[:, split_id] if value.size(0) == num_nodes else value[split_id]
+
+    mask = torch.zeros(num_nodes, dtype=torch.bool)
+    mask[value.long()] = True
+    return mask
+
+
+def load_dataset(name: str, data_root: str = None, split_id: int = 0, device=None):
+    """Load one dataset from all_data and return (PyG Data, split masks)."""
+    name = name.lower()
+    if name not in ALL_DATASET_NAMES:
+        raise ValueError(f"Unknown all_data dataset: {name}")
+
+    data_root = data_root or ALL_DATA_PATH
+    path = os.path.join(data_root, name)
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Dataset file not found: {path}")
+
+    try:
+        from dgl.data.utils import load_graphs
+    except ImportError as exc:
+        raise ImportError("Loading all_data datasets requires dgl. Install it with: pip install dgl") from exc
+
+    graphs, label_dict = load_graphs(path)
+    if not graphs:
+        raise ValueError(f"No graph found in dataset file: {path}")
+
+    graph = graphs[0]
+    ndata = graph.ndata
+    x = _get_item(ndata, ["x", "feat", "feature", "features", "node_feat", "attr"])
+    y = _get_item(ndata, ["y", "label", "labels"])
+
+    if x is None:
+        x = _get_item(label_dict, ["x", "feat", "feature", "features", "node_feat", "attr"])
+    if y is None:
+        y = _get_item(label_dict, ["y", "label", "labels"])
+    if x is None or y is None:
+        raise KeyError(
+            f"Could not find features/labels in {path}. "
+            f"ndata keys={list(ndata.keys())}, label keys={list(label_dict.keys())}"
+        )
+
+    src, dst = graph.edges()
+    data = Data(
+        x=torch.as_tensor(x).float(),
+        edge_index=torch.stack([src.long(), dst.long()], dim=0),
+        y=torch.as_tensor(y).long().view(-1),
+    )
+
+    train_mask = _get_item(ndata, ["train_mask", "train_masks", "train_idx", "train_indices"])
+    val_mask = _get_item(ndata, ["val_mask", "valid_mask", "val_masks", "valid_masks", "val_idx", "valid_idx"])
+    test_mask = _get_item(ndata, ["test_mask", "test_masks", "test_idx", "test_indices"])
+    if train_mask is None:
+        train_mask = _get_item(label_dict, ["train_mask", "train_masks", "train_idx", "train_indices"])
+    if val_mask is None:
+        val_mask = _get_item(label_dict, ["val_mask", "valid_mask", "val_masks", "valid_masks", "val_idx", "valid_idx"])
+    if test_mask is None:
+        test_mask = _get_item(label_dict, ["test_mask", "test_masks", "test_idx", "test_indices"])
+
+    if train_mask is None or val_mask is None or test_mask is None:
+        raise KeyError(
+            f"Could not find split masks in {path}. "
+            f"ndata keys={list(ndata.keys())}, label keys={list(label_dict.keys())}"
+        )
+
+    num_nodes = data.y.size(0)
+    split = SimpleNamespace(
+        train_mask=_select_split_mask(train_mask, num_nodes, split_id),
+        val_mask=_select_split_mask(val_mask, num_nodes, split_id),
+        test_mask=_select_split_mask(test_mask, num_nodes, split_id),
+    )
+    data.train_mask = split.train_mask
+    data.val_mask = split.val_mask
+    data.test_mask = split.test_mask
+
+    if device is not None:
+        data = data.to(device)
+        split.train_mask = split.train_mask.to(device)
+        split.val_mask = split.val_mask.to(device)
+        split.test_mask = split.test_mask.to(device)
+
+    return data, split
 
 
 def keep_only_largest_connected_component(dataset):
@@ -111,7 +219,11 @@ def set_train_val_test_split_im(seed: int, data: Data, dataset_name: str, split_
 
 def set_train_val_test_split(seed: int, data: Data, dataset_name: str, split_idx: int = None) -> Data:
 
-    if dataset_name in [
+    if split_idx is not None:
+        data.train_mask = split_idx["train"]
+        data.val_mask = split_idx["valid"]
+        data.test_mask = split_idx["test"]
+    elif dataset_name in [
         "Cora",
         "CiteSeer",
         "PubMed",
@@ -123,11 +235,6 @@ def set_train_val_test_split(seed: int, data: Data, dataset_name: str, split_idx
         data = set_per_class_train_val_test_split(
             seed=seed, data=data, num_val=num_val, num_train_per_class=20, split_idx=split_idx,
         )
-    elif dataset_name in ["OGBN-Arxiv"]:
-        # OGBN datasets have pre-assigned split
-        data.train_mask = split_idx["train"]
-        data.val_mask = split_idx["valid"]
-        data.test_mask = split_idx["test"]
     else:
         data = set_uniform_train_val_test_split(seed=seed, data=data, train_ratio = 0.1, val_ratio = 0.1)
         # raise ValueError(f"We don't know how to split the data for {dataset_name}")

@@ -11,11 +11,12 @@ from data_loading import get_dataset
 from data_utils import set_train_val_test_split
 from utils import get_missing_feature_mask
 from models import get_model
-from seeds import seeds
-from evaluation import test
+from evaluation import test_binary_metrics
 from train import train
 import random
-from cdfi3 import cdfi3
+from fisf import fisf
+
+DEFAULT_SEEDS = [0, 1, 2, 3, 4]
 
 parser = argparse.ArgumentParser("Setting for graphs with partially known features")
 parser.add_argument(
@@ -30,8 +31,15 @@ parser.add_argument(
         "OGBN-Arxiv",
         "Photo",
         "Computers",
+        "tolokers",
+        "reddit",
+        "weibo",
+        "questions",
+        "yelp",
     ],
 )
+parser.add_argument("--data_root", type=str, default=None, help="Directory containing all_data files")
+parser.add_argument("--split_id", type=int, default=0, help="Split id for all_data datasets")
 parser.add_argument(
     "--mask_type", type=str, help="Type of missing feature mask", default="structural", choices=["uniform", "structural"],
 )
@@ -72,14 +80,15 @@ def run(args):
         if torch.cuda.is_available() else "cpu"
     )
 
-    dataset, evaluator = get_dataset(name=args.dataset_name)
+    dataset, evaluator = get_dataset(name=args.dataset_name, data_root=args.data_root, split_id=args.split_id)
     split_idx = dataset.get_idx_split() if hasattr(dataset, "get_idx_split") else None
     n_nodes, n_features = dataset.data.x.shape
-    test_accs, best_val_accs, train_times = [], [], []
+    metric_names = ["auc", "pr_auc", "macro_f1", "fraud_f1", "fraud_precision", "fraud_recall"]
+    test_metrics = {name: [] for name in metric_names}
 
     train_loader = None
     i = 0
-    for seed in seeds[: args.n_runs]:
+    for seed in DEFAULT_SEEDS[: args.n_runs]:
         num_classes = dataset.num_classes
         data = set_train_val_test_split(
             seed=seed, data=dataset.data, split_idx=split_idx, dataset_name=args.dataset_name,
@@ -89,7 +98,7 @@ def run(args):
         ).to(device)
         x = data.x.clone()
         x[~missing_feature_mask] = float("nan")
-        filled_features = cdfi3(data.edge_index, x, missing_feature_mask, args.num_iterations, args.mask_type,
+        filled_features = fisf(data.edge_index, x, missing_feature_mask, args.num_iterations, args.mask_type,
                                 args.alpha, args.beta, args.gamma)
         i += 1
         feature_num = data.num_features
@@ -106,25 +115,30 @@ def run(args):
 
         optimizer = torch.optim.Adam(params, lr=args.lr)
         criterion = torch.nn.NLLLoss()
-        test_acc = 0
-        val_accs = []
+        best_test_metrics = None
+        val_scores = []
         for epoch in range(0, args.epochs):
             x = filled_features
             train(
                 model, x, data, optimizer, criterion, train_loader=train_loader, device=device,
             )
-            (train_acc, val_acc, tmp_test_acc), out = test(
-                model, x=x, data=data, evaluator=evaluator,  device=device,
+            metrics, out = test_binary_metrics(
+                model, x=x, data=data, device=device,
             )
-            if epoch == 0 or val_acc > max(val_accs):
-                test_acc = tmp_test_acc
-            val_accs.append(val_acc)
-            if epoch > args.patience and max(val_accs[-args.patience :]) <= max(val_accs[: -args.patience]):
+            val_score = metrics["val"]["auc"]
+            if np.isnan(val_score):
+                val_score = metrics["val"]["macro_f1"]
+            if epoch == 0 or val_score > max(val_scores):
+                best_test_metrics = metrics["test"]
+            val_scores.append(val_score)
+            if epoch > args.patience and max(val_scores[-args.patience :]) <= max(val_scores[: -args.patience]):
                 break
-        best_val_accs.append(val_acc)
-        test_accs.append(test_acc)
-    test_acc_mean, test_acc_std = np.mean(test_accs), np.std(test_accs)
-    print(f"Test Accuracy: {test_acc_mean * 100:.2f}% +- {test_acc_std * 100:.2f}")
+        for name in metric_names:
+            test_metrics[name].append(best_test_metrics[name])
+
+    for name in metric_names:
+        values = np.array(test_metrics[name], dtype=float)
+        print(f"Test {name}: {np.nanmean(values) * 100:.2f}% +- {np.nanstd(values) * 100:.2f}")
 
 if __name__ == "__main__":
     args = parser.parse_args()

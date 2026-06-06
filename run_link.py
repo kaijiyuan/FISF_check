@@ -10,13 +10,14 @@ import argparse
 import torch
 from data_loading import get_dataset
 from utils import get_missing_feature_mask
-from seeds import seeds
 from utils_link import train, test
 import random
 from torch_geometric.utils import train_test_split_edges
 from models import GCNEncoder
 from torch_geometric.nn import GAE
 from fisf import fisf
+
+DEFAULT_SEEDS = [0, 1, 2, 3, 4]
 
 parser = argparse.ArgumentParser("Setting for graphs with partially known features")
 parser.add_argument(
@@ -30,8 +31,15 @@ parser.add_argument(
         "PubMed",
         "Photo",
         "Computers",
+        "tolokers",
+        "reddit",
+        "weibo",
+        "questions",
+        "yelp",
     ],
 )
+parser.add_argument("--data_root", type=str, default=None, help="Directory containing all_data files")
+parser.add_argument("--split_id", type=int, default=0, help="Split id for all_data datasets")
 parser.add_argument(
     "--mask_type", type=str, help="Type of missing feature mask", default="structural", choices=["uniform", "structural"],
 )
@@ -63,14 +71,14 @@ def run(args):
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
-    dataset, evaluator = get_dataset(name=args.dataset_name)
+    dataset, evaluator = get_dataset(name=args.dataset_name, data_root=args.data_root, split_id=args.split_id)
     n_nodes, n_features = dataset.data.x.shape
     aucs, aps = [], []
 
     i = 0
-    for seed in tqdm(seeds[: args.n_runs]):
+    for seed in tqdm(DEFAULT_SEEDS[: args.n_runs]):
 
-        dataset, evaluator = get_dataset(name=args.dataset_name)
+        dataset, evaluator = get_dataset(name=args.dataset_name, data_root=args.data_root, split_id=args.split_id)
         data = dataset.data
         data = data.to(device)
         torch.manual_seed(seed)
